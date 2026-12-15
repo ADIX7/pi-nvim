@@ -24,7 +24,7 @@
     "type": "git",
     "url": "git+https://github.com/ADIX7/pi-nvim.git"
   },
-  "author": "Chris Arderne <chris@rdrn.me>",
+  "author": "Ádám Kovács",
   "license": "MIT",
   "bugs": {
     "url": "https://github.com/ADIX7/pi-nvim/issues"
