@@ -1,6 +1,6 @@
 # pi-nvim
 
-Bridge between [pi](https://github.com/badlogic/pi) coding agent and Neovim. Run pi in one terminal pane and Neovim in another — send files, selections, and prompts from Neovim directly into your running pi session.
+Bridge between [pi](https://github.com/badlogic/pi) coding agent and Neovim. Run pi in one terminal pane and Neovim in another — send files, selections, and prompts from Neovim directly into your running pi session, and let the pi agent annotate your code in return.
 
 ![demo](./demo/demo.gif)
 
@@ -8,8 +8,8 @@ Bridge between [pi](https://github.com/badlogic/pi) coding agent and Neovim. Run
 
 The repo contains two components:
 
-1. **Pi extension** (`index.ts`) — opens a unix socket when pi starts. External tools can send JSON messages to inject prompts into the active pi session.
-2. **Neovim plugin** (`lua/pi-nvim/`) — connects to that socket via libuv. Sends context from your editor to pi.
+1. **Pi extension** (`index.ts`) — opens a unix socket when pi starts. External tools can send JSON messages to inject prompts into the active pi session. The Neovim plugin keeps a persistent connection open on that socket, which the extension uses to push data back into the editor (an `nvim_annotate` tool renders virtual text via the LLM).
+2. **Neovim plugin** (`lua/pi-nvim/`) — connects to that socket via libuv. Sends context from your editor to pi, and serves annotation requests from pi.
 
 Discovery is automatic: the extension writes socket info to `/tmp/pi-nvim-sockets/`, and the Neovim plugin scans that directory, preferring sessions matching your cwd.
 
@@ -71,6 +71,7 @@ Start pi in one terminal. Start Neovim in another. The pi extension automaticall
 | `:PiSendBuffer` | Send entire buffer + prompt |
 | `:PiPing` | Check if pi is reachable |
 | `:PiSessions` | List/switch between running pi sessions |
+| `:PiClearVirtualText` | Remove all agent annotations and notify pi |
 
 ### Default keybindings
 
@@ -104,6 +105,42 @@ vim.keymap.set("n", "<leader>pb", ":PiSendBuffer<CR>")
 vim.keymap.set("n", "<leader>pi", ":PiPing<CR>")
 ```
 
+## Agent → Neovim: annotations while pi explains code
+
+When Neovim is connected, the pi agent gets an `nvim_annotate` tool that renders
+short virtual-text annotations next to lines in your open buffers. The tool only
+exists while at least one Neovim client is attached — with no editor connected,
+pi doesn't see it at all.
+
+Try prompts like:
+
+- "Explain this function" → the agent annotates the relevant lines in your editor
+- "Show descriptions for lines 10-20" → one annotation per line
+- "What does this regex do?" → annotations on the interesting parts
+
+How it works:
+
+- The plugin keeps a persistent connection to the pi socket and sends its
+  focused file and cursor position as `editor_state` updates. The agent sees
+  which file you are looking at and can target it without you naming it.
+- Annotations are Neovim extmarks: they survive edits and never modify your file.
+- Annotations persist across turns. Clear them yourself with `:PiClearVirtualText`
+  — pi is told they were cleared at the start of its next turn — or ask the
+  agent to clear them (`clear_all`) or individual ones by `id`.
+
+Customize the look:
+
+```lua
+vim.api.nvim_set_hl(0, "PiNvimVirtualText", { link = "DiagnosticHint", default = true })
+```
+
+Place annotations manually (same storage as agent annotations):
+
+```lua
+require("pi-nvim").virtual_text(0, 42, "<- a variable", { id = "note1" })
+require("pi-nvim").virtual_text(0, 42, "overlay", { col = 5 })
+```
+
 ## Protocol
 
 The socket accepts newline-delimited JSON:
@@ -125,6 +162,24 @@ This means you can also send prompts from any tool:
 
 ```bash
 echo '{"type":"prompt","message":"hello"}' | socat - UNIX-CONNECT:/tmp/pi-nvim-sockets/<hash>.sock
+```
+
+For the reverse direction, the Neovim plugin opens a persistent connection and
+registers itself:
+
+```json
+{"type": "attach", "cwd": "/proj", "nvim_pid": 1234, "file": "/proj/main.ts", "cursor_line": 10}
+{"type": "editor_state", "file": "/proj/main.ts", "cursor_line": 12, "modified": false}
+{"type": "annotations_cleared", "count": 3}
+```
+
+On attached connections pi can then send requests, which Neovim replies to with
+the same `id`:
+
+```json
+{"id": "<uuid>", "type": "request", "name": "set_annotation", "args": {"file": "...", "line": 2, "text": "...", "col": 5, "hl_group": "...", "id": "..."}}
+{"id": "<uuid>", "type": "request", "name": "clear_annotations", "args": {"all": true}}
+{"id": "<uuid>", "ok": true, "file": "/proj/main.ts", "count": 1}
 ```
 
 ## License

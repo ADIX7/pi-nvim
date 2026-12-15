@@ -34,6 +34,19 @@ function M.setup(opts)
     end
   end))
 
+  -- Highlight for agent annotations (user overrides win via default=false).
+  vim.api.nvim_set_hl(0, "PiNvimVirtualText", { link = "Comment", default = true })
+
+  -- Reverse channel: lets the pi agent push data back (virtual text, etc.).
+  local rpc = require("pi-nvim.rpc")
+  rpc.start({ get_socket_path = M.get_socket_path })
+
+  vim.api.nvim_create_user_command("PiClearVirtualText", function()
+    local removed = rpc.clear_all_local()
+    rpc.notify_cleared(removed)
+    vim.notify(string.format("Cleared %d pi annotation%s", removed, removed == 1 and "" or "s"), vim.log.levels.INFO)
+  end, { desc = "Clear all pi-nvim virtual text annotations and notify pi" })
+
   -- Commands
   vim.api.nvim_create_user_command("PiSend", function()
     M.prompt()
@@ -405,6 +418,15 @@ function M.list_sessions()
       vim.notify(string.format("Connected to pi at %s [pid %s]", session.cwd, session.pid), vim.log.levels.INFO)
     end
   end)
+end
+
+--- Manually place a virtual-text annotation (same storage as agent annotations).
+--- @param buf number|nil   buffer number (default: current)
+--- @param line number      1-based line
+--- @param text string
+--- @param opts table|nil   { col = number, hl_group = string, id = string }
+function M.virtual_text(buf, line, text, opts)
+  return require("pi-nvim.rpc").virtual_text(buf, line, text, opts)
 end
 
 return M
