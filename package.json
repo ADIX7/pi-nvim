@@ -1,5 +1,5 @@
 {
-  "name": "pi-nvim",
+  "name": "@adix7/pi-nvim",
   "version": "0.2.9",
   "description": "Bridge between pi coding agent and Neovim",
   "keywords": [
@@ -22,14 +22,14 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/carderne/pi-nvim.git"
+    "url": "git+https://github.com/ADIX7/pi-nvim.git"
   },
   "author": "Chris Arderne <chris@rdrn.me>",
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/carderne/pi-nvim/issues"
+    "url": "https://github.com/ADIX7/pi-nvim/issues"
   },
-  "homepage": "https://github.com/carderne/pi-nvim",
+  "homepage": "https://github.com/ADIX7/pi-nvim",
   "scripts": {
     "fmt": "oxfmt index.ts",
     "lint": "oxlint index.ts",

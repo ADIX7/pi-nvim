@@ -9,7 +9,7 @@ import * as crypto from "node:crypto";
 /**
  * pi-nvim: Bridge between a running interactive pi session and Neovim.
  *
- * Repo: https://github.com/carderne/pi-nvim
+ * Repo: https://github.com/ADIX7/pi-nvim
  *
  * Protocol: newline-delimited JSON over a socket.
  *

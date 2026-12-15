@@ -20,14 +20,14 @@ On Windows, unix sockets don't exist, so the extension binds a named pipe (`\\.\
 ### Pi side
 
 ```bash
-pi install npm:pi-nvim
+pi install npm:@adix7/pi-nvim
 ```
 
 Or add to `~/.pi/agent/settings.json`:
 
 ```json
 {
-  "packages": ["https://github.com/carderne/pi-nvim"]
+  "packages": ["https://github.com/ADIX7/pi-nvim"]
 }
 ```
 
@@ -38,7 +38,7 @@ Then `/reload` in pi.
 With [lazy.nvim](https://github.com/folke/lazy.nvim):
 
 ```lua
-{ "carderne/pi-nvim" }
+{ "ADIX7/pi-nvim" }
 ```
 
 Then in your config:
