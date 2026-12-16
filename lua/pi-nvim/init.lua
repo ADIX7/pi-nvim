@@ -42,6 +42,8 @@ function M.setup(opts)
   vim.api.nvim_set_hl(0, "PiNvimAnnotBar", { link = "DiagnosticVirtualTextWarn", default = true })
   -- Top rule of the block (the box edge).
   vim.api.nvim_set_hl(0, "PiNvimAnnotBorder", { link = "DiagnosticVirtualTextWarn", default = true })
+  -- Lualine spinner while the agent is working (user overrides win via default=false).
+  vim.api.nvim_set_hl(0, "PiNvimSpinner", { link = "DiagnosticInfo", default = true })
 
   -- Reverse channel: lets the pi agent push data back (virtual text, etc.).
   local rpc = require("pi-nvim.rpc")

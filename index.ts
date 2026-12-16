@@ -24,6 +24,9 @@ import * as crypto from "node:crypto";
  * Server-initiated requests (pi -> attached nvim clients):
  *   { "id": "<uuid>", "type": "request", "name": "set_annotation" | "clear_annotations", "args": {...} }
  *
+ * Server-initiated pushes (pi -> attached nvim clients, no reply expected):
+ *   { "type": "agent_status", "state": "working" | "idle" }
+ *
  * Responses:
  *   { "ok": true }
  *   { "ok": true, "type": "pong" }
@@ -103,6 +106,17 @@ export default function (pi: ExtensionAPI) {
   // Focused file last injected as an editor context message (avoid spam).
   let lastInjectedFile: string | null = null;
   let sessionCwd: string | null = null;
+  // Whether the agent loop is currently running (drives the nvim lualine spinner).
+  let agentRunning = false;
+
+  /** Push a message to every attached nvim client (fire and forget). */
+  function broadcast(obj: any) {
+    for (const c of clients.values()) {
+      try {
+        c.conn.write(JSON.stringify(obj) + "\n");
+      } catch {}
+    }
+  }
 
   // --- Tool -----------------------------------------------------------------
 
@@ -401,6 +415,10 @@ export default function (pi: ExtensionAPI) {
       });
       syncToolActivation();
       respond(conn, { ok: true, type: "attached" });
+      // Sync agent state so a client attaching mid-run shows the spinner.
+      conn.write(
+        JSON.stringify({ type: "agent_status", state: agentRunning ? "working" : "idle" }) + "\n",
+      );
       return;
     }
 
@@ -442,6 +460,18 @@ export default function (pi: ExtensionAPI) {
 
     respond(conn, { ok: false, error: `Unknown command type: ${msg.type}` });
   }
+
+  // --- Agent activity -> nvim lualine spinner ---------------------------------
+
+  pi.on("agent_start", async () => {
+    agentRunning = true;
+    broadcast({ type: "agent_status", state: "working" });
+  });
+
+  pi.on("agent_end", async () => {
+    agentRunning = false;
+    broadcast({ type: "agent_status", state: "idle" });
+  });
 
   // --- Prompt injection while nvim is attached --------------------------------
 

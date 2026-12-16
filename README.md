@@ -193,6 +193,35 @@ the same `id`:
 {"id": "<uuid>", "ok": true, "file": "/proj/main.ts", "count": 1}
 ```
 
+Pi also pushes agent activity to attached clients (no reply expected):
+
+```json
+{"type": "agent_status", "state": "working"}
+{"type": "agent_status", "state": "idle"}
+```
+
+## Lualine: spinner while the agent works
+
+Add the built-in component to your lualine config to see a braille spinner
+while the connected pi session is running a turn (invisible when idle):
+
+```lua
+-- ... in your lualine setup:
+require("lualine").setup({
+  sections = {
+    lualine_c = {
+      "filename",
+      { function() return require("pi-nvim.lualine").status() end, hl = "PiNvimSpinner" },
+    },
+  },
+})
+```
+
+The spinner animates at ~150ms and refreshes lualine only while working. The
+highlight group `PiNvimSpinner` links to `DiagnosticInfo` by default; override
+it after `setup()` or pass `color = { fg = "..." }` on the component instead.
+
+
 ## License
 
 MIT

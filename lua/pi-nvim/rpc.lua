@@ -186,6 +186,68 @@ local last_state = nil
 --- Provided by init.lua: function returning the pi socket path or nil.
 local get_socket_path = nil
 
+--- Agent activity state pushed by pi (drives the lualine spinner).
+--- @type { working: boolean, frame: integer }
+local agent = { working = false, frame = 0 }
+---@type uv_timer_t|nil
+local spinner_timer = nil
+
+local SPINNER_FRAMES = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
+local SPINNER_INTERVAL_MS = 150
+
+--- Re-render the lualine statusline (no-op when lualine isn't loaded).
+local function refresh_lualine()
+  if not package.loaded["lualine"] then
+    return
+  end
+  local ok, lualine = pcall(require, "lualine")
+  if ok and lualine and lualine.refresh then
+    pcall(lualine.refresh)
+  end
+end
+
+local function stop_spinner()
+  if spinner_timer then
+    pcall(function()
+      spinner_timer:stop()
+    end)
+  end
+end
+
+local function start_spinner()
+  if not spinner_timer then
+    spinner_timer = vim.uv.new_timer()
+  end
+  spinner_timer:start(
+    0,
+    SPINNER_INTERVAL_MS,
+    vim.schedule_wrap(function()
+      if not agent.working then
+        stop_spinner()
+        return
+      end
+      agent.frame = agent.frame % #SPINNER_FRAMES + 1
+      refresh_lualine()
+    end)
+  )
+end
+
+--- Update agent state from a pi push, restarting/stopping the spinner.
+---@param state string|nil "working" | "idle"
+local function set_agent_state(state)
+  local working = state == "working"
+  if working == agent.working then
+    return
+  end
+  agent.working = working
+  if working then
+    start_spinner()
+  else
+    stop_spinner()
+    refresh_lualine()
+  end
+end
+
 local RECONNECT_INTERVAL_MS = 3000
 
 -- ---------------------------------------------------------------------------
@@ -527,6 +589,8 @@ local function on_disconnect()
     client = nil
   end
   last_state = nil
+  -- No live pi session: the agent can't be working.
+  set_agent_state("idle")
 end
 
 local function on_line(line)
@@ -534,9 +598,14 @@ local function on_line(line)
     return
   end
   local ok, msg = pcall(vim.json.decode, line)
-  if ok and type(msg) == "table" then
-    dispatch(msg)
+  if not (ok and type(msg) == "table") then
+    return
   end
+  if msg.type == "agent_status" then
+    set_agent_state(msg.state)
+    return
+  end
+  dispatch(msg)
 end
 
 local function try_connect()
@@ -636,6 +705,18 @@ end
 
 function M.is_connected()
   return client ~= nil
+end
+
+--- Current agent activity for the lualine component.
+--- @return { working: boolean, symbol: string|nil }
+function M.agent_status()
+  if not agent.working then
+    return { working = false, symbol = nil }
+  end
+  return {
+    working = true,
+    symbol = SPINNER_FRAMES[agent.frame == 0 and 1 or agent.frame],
+  }
 end
 
 return M
