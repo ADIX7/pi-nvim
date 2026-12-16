@@ -13,9 +13,13 @@ end
 --- @class pi_nvim.Config
 --- @field socket_path string|nil  Override socket path (default: auto-discover)
 --- @field set_default_keymaps boolean|nil  Whether to create the default <leader>p mappings (default: true)
+--- @field lualine? { connected_icon: string|nil }  lualine component icons (default: { connected_icon = "●" })
 M.config = {
   socket_path = nil,
   set_default_keymaps = true,
+  lualine = {
+    connected_icon = "●",
+  },
 }
 
 --- @param opts pi_nvim.Config|nil
@@ -44,6 +48,8 @@ function M.setup(opts)
   vim.api.nvim_set_hl(0, "PiNvimAnnotBorder", { link = "DiagnosticVirtualTextWarn", default = true })
   -- Lualine spinner while the agent is working (user overrides win via default=false).
   vim.api.nvim_set_hl(0, "PiNvimSpinner", { link = "DiagnosticInfo", default = true })
+  -- Lualine connected icon while the agent is idle.
+  vim.api.nvim_set_hl(0, "PiNvimIdle", { link = "Comment", default = true })
 
   -- Reverse channel: lets the pi agent push data back (virtual text, etc.).
   local rpc = require("pi-nvim.rpc")

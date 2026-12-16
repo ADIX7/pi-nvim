@@ -200,10 +200,12 @@ Pi also pushes agent activity to attached clients (no reply expected):
 {"type": "agent_status", "state": "idle"}
 ```
 
-## Lualine: spinner while the agent works
+## Lualine: agent status
 
-Add the built-in component to your lualine config to see a braille spinner
-while the connected pi session is running a turn (invisible when idle):
+Add the built-in component to your lualine config: it renders a braille
+spinner while the connected pi session is running a turn, a static connected
+icon (`●`) while connected but idle, and nothing when no pi session is
+attached:
 
 ```lua
 -- ... in your lualine setup:
@@ -211,15 +213,29 @@ require("lualine").setup({
   sections = {
     lualine_c = {
       "filename",
-      { function() return require("pi-nvim.lualine").status() end, hl = "PiNvimSpinner" },
+      {
+        function()
+          return require("pi-nvim.lualine").status()
+        end,
+        hl = function()
+          return require("pi-nvim.rpc").agent_status().working and "PiNvimSpinner" or "PiNvimIdle"
+        end,
+      },
     },
   },
 })
 ```
 
 The spinner animates at ~150ms and refreshes lualine only while working. The
-highlight group `PiNvimSpinner` links to `DiagnosticInfo` by default; override
-it after `setup()` or pass `color = { fg = "..." }` on the component instead.
+highlight groups `PiNvimSpinner` (links `DiagnosticInfo`) and `PiNvimIdle`
+(links `Comment`) are `default = true`, so your theme/overrides win; you can
+also pass `color = { fg = "..." }` on the component instead.
+
+Customize the connected icon (e.g. a Nerd Font glyph):
+
+```lua
+require("pi-nvim").setup({ lualine = { connected_icon = "󰚩" } })
+```
 
 
 ## License

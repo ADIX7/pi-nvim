@@ -589,8 +589,10 @@ local function on_disconnect()
     client = nil
   end
   last_state = nil
-  -- No live pi session: the agent can't be working.
+  -- No live pi session: the agent can't be working, and the connected icon
+  -- must disappear.
   set_agent_state("idle")
+  refresh_lualine()
 end
 
 local function on_line(line)
@@ -629,6 +631,7 @@ local function try_connect()
       return
     end
     client = pipe
+    vim.schedule(refresh_lualine) -- connected icon appears in lualine
     local buf = ""
     pipe:read_start(function(read_err, data)
       if read_err or not data then
@@ -708,14 +711,12 @@ function M.is_connected()
 end
 
 --- Current agent activity for the lualine component.
---- @return { working: boolean, symbol: string|nil }
+--- @return { working: boolean, connected: boolean, symbol: string|nil }
 function M.agent_status()
-  if not agent.working then
-    return { working = false, symbol = nil }
-  end
   return {
-    working = true,
-    symbol = SPINNER_FRAMES[agent.frame == 0 and 1 or agent.frame],
+    working = agent.working,
+    connected = client ~= nil,
+    symbol = agent.working and SPINNER_FRAMES[agent.frame == 0 and 1 or agent.frame] or nil,
   }
 end
 

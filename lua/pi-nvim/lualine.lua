@@ -1,24 +1,33 @@
---- Lualine component: renders a spinner while the connected pi agent is working.
+--- Lualine component: spinner while the connected pi agent is working, a
+--- static icon while connected but idle, nothing when disconnected.
 ---
 --- Usage (in your lualine config):
 ---   lualine_c = {
 ---     { function() return require("pi-nvim.lualine").status() end,
----       hl = "PiNvimSpinner" },
+---       hl = function()
+---         return require("pi-nvim.rpc").agent_status().working and "PiNvimSpinner" or "PiNvimIdle"
+---       end },
 ---   }
 ---
---- The component renders an empty string when the agent is idle, so the
---- section is invisible until pi starts a run.
+--- Customize the icons (after setup()):
+---   require("pi-nvim").config.lualine = { connected_icon = "󰚩" }
 
 local M = {}
 
---- Spinner frame while the agent runs, empty string when idle/disconnected.
+--- Spinner frame while the agent runs, connected icon when idle, "" when
+--- there is no live pi connection.
 --- @return string
 function M.status()
   local s = require("pi-nvim.rpc").agent_status()
-  if not s.working then
-    return ""
+  if s.working then
+    return s.symbol or "⠋"
   end
-  return s.symbol or "⠋"
+  if s.connected then
+    local ok, pi = pcall(require, "pi-nvim")
+    local cfg = ok and pi.config and pi.config.lualine or nil
+    return (cfg and cfg.connected_icon) or "●"
+  end
+  return ""
 end
 
 return M
