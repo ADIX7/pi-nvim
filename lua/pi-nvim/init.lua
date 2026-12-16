@@ -35,9 +35,10 @@ function M.setup(opts)
   end))
 
   -- Highlight for agent annotations (user overrides win via default=false).
-  vim.api.nvim_set_hl(0, "PiNvimVirtualText", { link = "Comment", default = true })
+  -- Amber (not Comment) so descriptions never blend into commented-out code.
+  vim.api.nvim_set_hl(0, "PiNvimVirtualText", { link = "DiagnosticWarn", default = true })
   -- Gutter bar for the full-width description block below the cursor line.
-  vim.api.nvim_set_hl(0, "PiNvimAnnotBar", { link = "PiNvimVirtualText", default = true })
+  vim.api.nvim_set_hl(0, "PiNvimAnnotBar", { link = "DiagnosticVirtualTextWarn", default = true })
 
   -- Reverse channel: lets the pi agent push data back (virtual text, etc.).
   local rpc = require("pi-nvim.rpc")

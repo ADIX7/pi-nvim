@@ -134,11 +134,13 @@ How it works:
   — pi is told they were cleared at the start of its next turn — or ask the
   agent to clear them (`clear_all`) or individual ones by `id`.
 
-Customize the look:
+Annotations default to amber (`DiagnosticWarn` / `DiagnosticVirtualTextWarn`),
+so they stand apart from comments. To customize the look (set these after
+`setup()`):
 
 ```lua
-vim.api.nvim_set_hl(0, "PiNvimVirtualText", { link = "DiagnosticHint", default = true })
-vim.api.nvim_set_hl(0, "PiNvimAnnotBar", { link = "PiNvimVirtualText", default = true }) -- the ▏ gutter
+vim.api.nvim_set_hl(0, "PiNvimVirtualText", { link = "DiagnosticHint" })
+vim.api.nvim_set_hl(0, "PiNvimAnnotBar", { link = "DiagnosticVirtualTextInfo" }) -- the ▏ gutter
 ```
 
 Place annotations manually (same storage as agent annotations):
