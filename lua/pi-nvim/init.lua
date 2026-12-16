@@ -34,11 +34,14 @@ function M.setup(opts)
     end
   end))
 
-  -- Highlight for agent annotations (user overrides win via default=false).
-  -- Amber (not Comment) so descriptions never blend into commented-out code.
-  vim.api.nvim_set_hl(0, "PiNvimVirtualText", { link = "DiagnosticWarn", default = true })
+  -- Highlights for agent annotations (user overrides win via default=false).
+  -- Tinted-background amber (not Comment) so descriptions read as a panel,
+  -- never as more buffer text.
+  vim.api.nvim_set_hl(0, "PiNvimVirtualText", { link = "DiagnosticVirtualTextWarn", default = true })
   -- Gutter bar for the full-width description block below the cursor line.
   vim.api.nvim_set_hl(0, "PiNvimAnnotBar", { link = "DiagnosticVirtualTextWarn", default = true })
+  -- Top rule of the block (the box edge).
+  vim.api.nvim_set_hl(0, "PiNvimAnnotBorder", { link = "WinSeparator", default = true })
 
   -- Reverse channel: lets the pi agent push data back (virtual text, etc.).
   local rpc = require("pi-nvim.rpc")

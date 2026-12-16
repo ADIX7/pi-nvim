@@ -153,6 +153,8 @@ local function render_block()
   end
   local width = math.max(vim.api.nvim_win_get_width(0) - LEFT_MARGIN - RIGHT_MARGIN, 8)
   local rows = {}
+  -- Top rule so the block reads as a panel, not as more buffer text.
+  table.insert(rows, { { BAR, "PiNvimAnnotBorder" }, { string.rep("\u{2500}", width), "PiNvimAnnotBorder" } })
   for _, a in ipairs(list) do
     local hl = a.hl or "PiNvimVirtualText"
     for _, row in ipairs(wrap_text(a.text, width)) do
