@@ -12,10 +12,168 @@ local M = {}
 
 local ns = vim.api.nvim_create_namespace("pi-nvim")
 
---- Registered annotations: key -> { buf = bufnr, mark = extmark_id }
+--- Registered annotations: key -> annotation record.
+--- Block annotations: { buf, line, text, hl, eol_mark, last_key }
+--- Overlay annotations (col given): { buf, mark }
 local annotations = {}
 --- Next numeric extmark id to hand out (we map string ids onto these).
 local next_mark_id = 1
+--- Stable ordering key for annotations placed without an explicit id.
+local last_key = 0
+
+--- The one currently-visible virt_lines block (cursor line only).
+--- A single extmark per buffer keeps stacking order deterministic when a
+--- line carries several annotations.
+local block = { buf = nil, mark = nil, line = nil }
+
+local BAR = "▏ " -- gutter prefix for wrapped description rows
+local LEFT_MARGIN = 2 -- gutter cells (BAR width)
+local RIGHT_MARGIN = 2 -- padding kept clear on the right
+
+--- Wrap text into rows of at most `width` cells, never splitting UTF-8
+--- sequences. Explicit newlines force a row break.
+---@param text string
+---@param width integer
+---@return string[]
+local function wrap_text(text, width)
+  if width < 8 then
+    width = 8
+  end
+  local rows = {}
+  for _, raw in ipairs(vim.split(text, "\n", { plain = true })) do
+    local line = raw:gsub("\t", "    ")
+    if line == "" then
+      table.insert(rows, "")
+    end
+    while line ~= "" do
+      local cut = math.min(#line, width)
+      if cut < #line then
+        -- Back off to a cell boundary, then to a space boundary if one is
+        -- near the cut.
+        while cut > 1 and line:byte(cut + 1) >= 0x80 and line:byte(cut + 1) < 0xC0 do
+          cut = cut - 1
+        end
+        local space = line:find(" ", cut, true)
+        if space and space - cut <= 4 then
+          cut = space - 1
+        else
+          local prev = line:match(".*() ", cut)
+          if prev and cut - prev <= 4 then
+            cut = prev - 1
+          end
+        end
+        if cut < 1 then
+          cut = math.min(#line, width)
+        end
+      end
+      table.insert(rows, (line:sub(1, cut):gsub("%s+$", "")))
+      line = line:sub(cut + 1):gsub("^%s+", "")
+      if line == "" then
+        break
+      end
+    end
+  end
+  if #rows == 0 then
+    rows[1] = ""
+  end
+  return rows
+end
+
+--- Annotations on buf:line, oldest first.
+---@param buf number
+---@param line integer 1-based
+---@return table[]
+local function line_annotations(buf, line)
+  local found = {}
+  for _, a in pairs(annotations) do
+    if a.text and a.buf == buf and a.line == line then
+      table.insert(found, a)
+    end
+  end
+  table.sort(found, function(x, y)
+    return x.last_key < y.last_key
+  end)
+  return found
+end
+
+--- (Re)draw the EOL "●" markers for one line: one per annotation, capped at
+--- three with a trailing "+" once more than three share the line.
+local function redraw_eol_marks(buf, line)
+  for _, a in pairs(annotations) do
+    if a.eol_mark and a.buf == buf and a.line == line and vim.api.nvim_buf_is_valid(buf) then
+      pcall(vim.api.nvim_buf_del_extmark, buf, ns, a.eol_mark)
+    end
+    if a.text and a.buf == buf and a.line == line then
+      a.eol_mark = nil
+    end
+  end
+  local list = line_annotations(buf, line)
+  local n = #list
+  if n == 0 or not vim.api.nvim_buf_is_valid(buf) then
+    return
+  end
+  local dots = string.rep("●", math.min(n, 3)) .. (n > 3 and "+" or "")
+  local anchor_line = math.min(line - 1, math.max(vim.api.nvim_buf_line_count(buf) - 1, 0))
+  local id = next_mark_id
+  next_mark_id = next_mark_id + 1
+  local ok = pcall(vim.api.nvim_buf_set_extmark, buf, ns, anchor_line, 0, {
+    id = id,
+    virt_text = { { " " .. dots, "PiNvimVirtualText" } },
+    virt_text_pos = "eol",
+  })
+  if ok then
+    for _, a in ipairs(list) do
+      a.eol_mark = id
+    end
+  end
+end
+
+--- Hide the currently visible virt_lines block.
+local function hide_block()
+  if block.mark and block.buf and vim.api.nvim_buf_is_valid(block.buf) then
+    pcall(vim.api.nvim_buf_del_extmark, block.buf, ns, block.mark)
+  end
+  block.buf, block.mark, block.line = nil, nil, nil
+end
+
+--- Show the annotations for the cursor's buffer/line as a full-window-width
+--- virt_lines block below the line; hide it otherwise.
+local function render_block()
+  local ok, buf = pcall(vim.api.nvim_get_current_buf)
+  if not ok or not buf or not vim.api.nvim_buf_is_valid(buf) then
+    hide_block()
+    return
+  end
+  local win = vim.api.nvim_win_get_cursor(0)
+  local line = win[1]
+  local list = line_annotations(buf, line)
+  hide_block() -- always re-render: text, annotations or window width may have changed
+  if #list == 0 then
+    return
+  end
+  local width = math.max(vim.api.nvim_win_get_width(0) - LEFT_MARGIN - RIGHT_MARGIN, 8)
+  local rows = {}
+  for _, a in ipairs(list) do
+    local hl = a.hl or "PiNvimVirtualText"
+    for _, row in ipairs(wrap_text(a.text, width)) do
+      table.insert(rows, { { BAR, "PiNvimAnnotBar" }, { row, hl } })
+    end
+  end
+  local anchor_line = math.min(line - 1, math.max(vim.api.nvim_buf_line_count(buf) - 1, 0))
+  local id = next_mark_id
+  next_mark_id = next_mark_id + 1
+  local ok2 = pcall(vim.api.nvim_buf_set_extmark, buf, ns, anchor_line, 0, {
+    id = id,
+    virt_lines = rows,
+    virt_lines_above = false,
+    virt_lines_leftcol = true,
+  })
+  if ok2 then
+    block.buf, block.mark, block.line = buf, id, line
+  end
+end
+
+--- Latest editor state we pushed (to suppress no-op updates).
 
 ---@type uv_pipe_t|nil
 local client = nil
@@ -90,35 +248,66 @@ local function set_annotation(args, reply)
     key = "__anon_" .. next_mark_id
   end
 
+  last_key = last_key + 1
   local existing = annotations[key]
-  local mark_id
-  if existing then
-    -- Same id re-anchored (possibly to another buffer): drop the old mark.
-    if vim.api.nvim_buf_is_valid(existing.buf) then
+
+  if args.col then
+    -- Overlay mode: stamp text over the line at the given column (inline,
+    -- unchanged from the original behaviour).
+    if existing and existing.mark and vim.api.nvim_buf_is_valid(existing.buf) then
       pcall(vim.api.nvim_buf_del_extmark, existing.buf, ns, existing.mark)
     end
-    mark_id = existing.mark
-  else
-    mark_id = next_mark_id
+    if existing and existing.eol_mark and vim.api.nvim_buf_is_valid(existing.buf) then
+      pcall(vim.api.nvim_buf_del_extmark, existing.buf, ns, existing.eol_mark)
+    end
+    local mark_id = next_mark_id
     next_mark_id = next_mark_id + 1
+    vim.api.nvim_buf_set_extmark(buf, ns, args.line - 1, args.col - 1, {
+      id = mark_id,
+      virt_text = { { args.text, args.hl_group or "PiNvimVirtualText" } },
+      virt_text_pos = "overlay",
+    })
+    annotations[key] = { buf = buf, mark = mark_id }
+    reply({ ok = true, file = abs, count = buf_count(buf) })
+    return
   end
 
-  local text = args.text
-  local pos = args.col and "overlay" or "eol"
-  if pos == "eol" and not text:find("^%s") then
-    text = "  " .. text -- don't butt up against the line content
+  -- Block mode: drop the old marks if this id is being re-anchored.
+  local old_buf, old_line
+  if existing then
+    old_buf, old_line = existing.buf, existing.line
+    if existing.mark and vim.api.nvim_buf_is_valid(existing.buf) then
+      pcall(vim.api.nvim_buf_del_extmark, existing.buf, ns, existing.mark)
+    end
+    if existing.eol_mark and vim.api.nvim_buf_is_valid(existing.buf) then
+      pcall(vim.api.nvim_buf_del_extmark, existing.buf, ns, existing.eol_mark)
+    end
   end
 
-  local hl = args.hl_group or "PiNvimVirtualText"
-  local opts = {
-    id = mark_id,
-    virt_text = { { text, hl } },
-    virt_text_pos = pos,
+  annotations[key] = {
+    buf = buf,
+    line = args.line,
+    text = args.text,
+    hl = args.hl_group or "PiNvimVirtualText",
+    eol_mark = nil,
+    last_key = existing and existing.last_key or last_key,
   }
-  -- Anchor column is a positional arg (ignored by eol placement).
-  local anchor_col = args.col and (args.col - 1) or 0
-  vim.api.nvim_buf_set_extmark(buf, ns, args.line - 1, anchor_col, opts)
-  annotations[key] = { buf = buf, mark = mark_id }
+  if existing then
+    -- Re-anchored: keep insertion order stable unless the line moved.
+    if existing.buf ~= buf or existing.line ~= args.line then
+      annotations[key].last_key = last_key
+    end
+  end
+
+  redraw_eol_marks(buf, args.line)
+  if old_buf and old_line and (old_buf ~= buf or old_line ~= args.line) then
+    redraw_eol_marks(old_buf, old_line) -- dots thin out on the line we left
+  end
+  if block.mark and old_buf and old_line and block.buf == old_buf and block.line == old_line then
+    hide_block() -- the visible block's contents changed; redraw refreshes it
+  end
+  -- Show immediately if the cursor already sits on this line.
+  vim.schedule(render_block)
 
   reply({ ok = true, file = abs, count = buf_count(buf) })
 end
@@ -132,23 +321,33 @@ local function clear_annotations(args, reply)
     end
     return n
   end
+  local function delete_marks(a)
+    if a.mark and vim.api.nvim_buf_is_valid(a.buf) then
+      pcall(vim.api.nvim_buf_del_extmark, a.buf, ns, a.mark)
+    end
+    if a.eol_mark and vim.api.nvim_buf_is_valid(a.buf) then
+      pcall(vim.api.nvim_buf_del_extmark, a.buf, ns, a.eol_mark)
+    end
+  end
+
   if args.all then
-    for key in pairs(annotations) do
-      local a = annotations[key]
-      if vim.api.nvim_buf_is_valid(a.buf) then
-        pcall(vim.api.nvim_buf_del_extmark, a.buf, ns, a.mark)
-      end
+    hide_block()
+    for key, a in pairs(annotations) do
+      delete_marks(a)
       annotations[key] = nil
       removed = removed + 1
     end
   elseif args.id then
     local a = annotations[args.id]
     if a then
-      if vim.api.nvim_buf_is_valid(a.buf) then
-        pcall(vim.api.nvim_buf_del_extmark, a.buf, ns, a.mark)
-      end
+      local buf_, line_ = a.buf, a.line
+      delete_marks(a)
       annotations[args.id] = nil
       removed = 1
+      if a.text then
+        redraw_eol_marks(buf_, line_)
+      end
+      vim.schedule(render_block)
     end
     reply({ ok = true, removed = removed, remaining = count_all() })
     return
@@ -163,10 +362,13 @@ end
 --- @return integer  number removed
 function M.clear_all_local()
   local removed = 0
-  for key in pairs(annotations) do
-    local a = annotations[key]
-    if vim.api.nvim_buf_is_valid(a.buf) then
+  hide_block()
+  for key, a in pairs(annotations) do
+    if a.mark and vim.api.nvim_buf_is_valid(a.buf) then
       pcall(vim.api.nvim_buf_del_extmark, a.buf, ns, a.mark)
+    end
+    if a.eol_mark and vim.api.nvim_buf_is_valid(a.buf) then
+      pcall(vim.api.nvim_buf_del_extmark, a.buf, ns, a.eol_mark)
     end
     annotations[key] = nil
     removed = removed + 1
@@ -387,6 +589,14 @@ local function install_autocmds()
     group = group,
     callback = function()
       M.push_state(false)
+    end,
+  })
+  -- Cursor-following annotation display: only the cursor line's annotations
+  -- render as virt_lines; re-wrap on scroll/resize.
+  vim.api.nvim_create_autocmd({ "CursorMoved", "CursorMovedI", "WinScrolled", "BufWinEnter" }, {
+    group = group,
+    callback = function()
+      vim.schedule(render_block)
     end,
   })
 end

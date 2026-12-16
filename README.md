@@ -108,9 +108,15 @@ vim.keymap.set("n", "<leader>pi", ":PiPing<CR>")
 ## Agent → Neovim: annotations while pi explains code
 
 When Neovim is connected, the pi agent gets an `nvim_annotate` tool that renders
-short virtual-text annotations next to lines in your open buffers. The tool only
+agent descriptions in your open buffers. The tool only
 exists while at least one Neovim client is attached — with no editor connected,
 pi doesn't see it at all.
+
+Annotations appear as a full-window-width block below the line they are
+attached to, prefixed with a `▏` gutter, and **only for the line your cursor is
+on** — the rest of the buffer stays clean. Lines that have hidden annotations
+show a `●` marker at end of line (one dot per annotation, capped at `●●●+`).
+Multiple annotations on the same line stack as separate rows.
 
 Try prompts like:
 
@@ -132,13 +138,14 @@ Customize the look:
 
 ```lua
 vim.api.nvim_set_hl(0, "PiNvimVirtualText", { link = "DiagnosticHint", default = true })
+vim.api.nvim_set_hl(0, "PiNvimAnnotBar", { link = "PiNvimVirtualText", default = true }) -- the ▏ gutter
 ```
 
 Place annotations manually (same storage as agent annotations):
 
 ```lua
-require("pi-nvim").virtual_text(0, 42, "<- a variable", { id = "note1" })
-require("pi-nvim").virtual_text(0, 42, "overlay", { col = 5 })
+require("pi-nvim").virtual_text(0, 42, "a variable", { id = "note1" })          -- block below line 42
+require("pi-nvim").virtual_text(0, 42, "overlay", { col = 5 })                    -- inline overlay at col 5
 ```
 
 ## Protocol
