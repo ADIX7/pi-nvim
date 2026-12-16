@@ -202,10 +202,16 @@ end
 
 local function resolve_buf(args)
   if args.buf then
-    if not vim.api.nvim_buf_is_valid(args.buf) then
+    -- Buffer pseudo-numbers (0 = current, -1 = last) must resolve to a real
+    -- number so later buf == comparisons match.
+    local b = args.buf
+    if b <= 0 then
+      b = vim.api.nvim_get_current_buf()
+    end
+    if not vim.api.nvim_buf_is_valid(b) then
       return nil, "buffer " .. tostring(args.buf) .. " is not valid"
     end
-    return args.buf, vim.api.nvim_buf_get_name(args.buf)
+    return b, vim.api.nvim_buf_get_name(b)
   end
   if not args.file or args.file == "" then
     return vim.api.nvim_get_current_buf()
