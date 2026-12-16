@@ -136,13 +136,13 @@ How it works:
 
 Annotations render as a bordered panel below the line: tinted amber text
 (`DiagnosticVirtualTextWarn`), a `▏` gutter (`PiNvimAnnotBar`) and a top rule
-(`PiNvimAnnotBorder`, `WinSeparator`). To customize the look (set these after
+(`PiNvimAnnotBorder`, also amber). To customize the look (set these after
 `setup()`):
 
 ```lua
 vim.api.nvim_set_hl(0, "PiNvimVirtualText", { link = "DiagnosticVirtualTextInfo" })
 vim.api.nvim_set_hl(0, "PiNvimAnnotBar", { link = "DiagnosticVirtualTextInfo" }) -- the ▏ gutter
-vim.api.nvim_set_hl(0, "PiNvimAnnotBorder", { link = "WinSeparator" })           -- the top rule
+vim.api.nvim_set_hl(0, "PiNvimAnnotBorder", { link = "DiagnosticVirtualTextWarn" }) -- the top rule
 ```
 
 Place annotations manually (same storage as agent annotations):

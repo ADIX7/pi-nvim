@@ -41,7 +41,7 @@ function M.setup(opts)
   -- Gutter bar for the full-width description block below the cursor line.
   vim.api.nvim_set_hl(0, "PiNvimAnnotBar", { link = "DiagnosticVirtualTextWarn", default = true })
   -- Top rule of the block (the box edge).
-  vim.api.nvim_set_hl(0, "PiNvimAnnotBorder", { link = "WinSeparator", default = true })
+  vim.api.nvim_set_hl(0, "PiNvimAnnotBorder", { link = "DiagnosticVirtualTextWarn", default = true })
 
   -- Reverse channel: lets the pi agent push data back (virtual text, etc.).
   local rpc = require("pi-nvim.rpc")
