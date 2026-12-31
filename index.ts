@@ -33,8 +33,8 @@ import * as crypto from "node:crypto";
  *   { "ok": false, "error": "..." }
  *   { "id": "<uuid>", "ok": true, ... }   (reply to a server-initiated request)
  *
- * Unix: unix socket at /tmp/pi-nvim-sockets/<hash>-<pid>.sock, a symlink at
- * /tmp/pi-nvim-latest.sock, and a .info manifest next to each socket.
+ * Unix: unix socket at /tmp/pi-nvim-sockets/<hash>-<pid>.sock and a .info
+ * manifest next to each socket.
  * Windows: unix sockets don't exist, so bind a named pipe
  * \\.\pipe\pi-nvim-<hash>-<pid> instead. The manifest (.info) lives in
  * %TEMP%/pi-nvim-sockets together with a marker <hash>-<pid>.sock file so the
@@ -48,8 +48,6 @@ function cwdHash(cwd: string): string {
 
 const IS_WIN = process.platform === "win32";
 const SOCKETS_DIR = IS_WIN ? path.join(os.tmpdir(), "pi-nvim-sockets") : "/tmp/pi-nvim-sockets";
-// Windows has no symlinks here; discovery relies solely on the .info manifests.
-const LATEST_LINK = IS_WIN ? null : "/tmp/pi-nvim-latest.sock";
 
 function socketBase(cwd: string): string {
   return `${cwdHash(cwd)}-${process.pid}`;
@@ -346,16 +344,6 @@ export default function (pi: ExtensionAPI) {
     });
 
     server.listen(socketPath, () => {
-      // Update latest symlink (unix only)
-      if (LATEST_LINK) {
-        try {
-          fs.unlinkSync(LATEST_LINK);
-        } catch {}
-        try {
-          fs.symlinkSync(socketPath!, LATEST_LINK);
-        } catch {}
-      }
-
       // Register in sockets directory for discovery
       try {
         fs.mkdirSync(SOCKETS_DIR, { recursive: true });
@@ -539,13 +527,6 @@ export default function (pi: ExtensionAPI) {
     } catch {}
     try {
       if (markerFile) fs.unlinkSync(markerFile);
-    } catch {}
-    try {
-      // Clean up latest symlink if it points to us (unix only)
-      if (LATEST_LINK) {
-        const target = fs.readlinkSync(LATEST_LINK);
-        if (target === socketPath) fs.unlinkSync(LATEST_LINK);
-      }
     } catch {}
     try {
       if (markerFile) fs.unlinkSync(markerFile + ".info");

@@ -103,7 +103,7 @@ function M.setup(opts)
 end
 
 --- Resolve the socket path to use.
---- Priority: config override > cwd-based > latest symlink
+--- Priority: config override > cwd-based
 --- @return string|nil
 function M.get_socket_path()
   if M.config.socket_path then
@@ -120,8 +120,8 @@ function M.get_socket_path()
     -- Collect live sessions. The .sock file is a real unix socket on unix and
     -- a liveness marker on Windows; the connect address always comes from the
     -- manifest's "socket" field (falls back to the file-derived path).
+    -- Only sessions whose cwd matches ours are considered.
     local best_sock, best_mtime = nil, 0
-    local any_sock, any_mtime = nil, 0
     for _, info_path in ipairs(files) do
       local content_ok, content = pcall(vim.fn.readfile, info_path)
       if content_ok and content and content[1] then
@@ -130,29 +130,14 @@ function M.get_socket_path()
           local sock_file = info_path:sub(1, -6) -- strip ".info"
           local stat = vim.uv.fs_stat(sock_file)
           local addr = info.socket or sock_file
-          if stat then
-            if stat.mtime.sec > any_mtime then
-              any_mtime = stat.mtime.sec
-              any_sock = addr
-            end
-            if info.cwd == cwd and stat.mtime.sec > best_mtime then
-              best_mtime = stat.mtime.sec
-              best_sock = addr
-            end
+          if stat and info.cwd == cwd and stat.mtime.sec > best_mtime then
+            best_mtime = stat.mtime.sec
+            best_sock = addr
           end
         end
       end
     end
     if best_sock then return best_sock end
-    if any_sock then return any_sock end
-  end
-
-  -- Fall back to latest symlink (unix only; Windows has none)
-  if vim.fn.has("win32") == 0 then
-    local latest = "/tmp/pi-nvim-latest.sock"
-    if vim.uv.fs_stat(latest) then
-      return latest
-    end
   end
 
   return nil
