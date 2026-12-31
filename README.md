@@ -115,11 +115,12 @@ agent descriptions in your open buffers. The tool only
 exists while at least one Neovim client is attached — with no editor connected,
 pi doesn't see it at all.
 
-Annotations appear as a full-window-width block below the line they are
-attached to, prefixed with a `▏` gutter, and **only for the line your cursor is
-on** — the rest of the buffer stays clean. Lines that have hidden annotations
-show a `●` marker at end of line (one dot per annotation, capped at `●●●+`).
-Multiple annotations on the same line stack as separate rows.
+Annotations appear as a floating preview that **follows your cursor**: when
+the cursor lands on an annotated line, a rounded float opens with the full
+annotation text; it moves with the cursor and closes on lines without
+annotations. Lines that have hidden annotations show a `●` marker at end of
+line (one dot per annotation, capped at `●●●+`). Multiple annotations on the
+same line are shown together in the float.
 
 Try prompts like:
 
@@ -137,15 +138,14 @@ How it works:
   — pi is told they were cleared at the start of its next turn — or ask the
   agent to clear them (`clear_all`) or individual ones by `id`.
 
-Annotations render as a bordered panel below the line: tinted amber text
-(`DiagnosticVirtualTextWarn`), a `▏` gutter (`PiNvimAnnotBar`) and a top rule
-(`PiNvimAnnotBorder`, also amber). To customize the look (set these after
+Annotations render in an amber-tinted float (`DiagnosticVirtualTextWarn`):
+text in `PiNvimVirtualText` (also the tint of the `●` markers), border and
+title in `PiNvimAnnotBorder`. To customize the look (set these after
 `setup()`):
 
 ```lua
-vim.api.nvim_set_hl(0, "PiNvimVirtualText", { link = "DiagnosticVirtualTextInfo" })
-vim.api.nvim_set_hl(0, "PiNvimAnnotBar", { link = "DiagnosticVirtualTextInfo" }) -- the ▏ gutter
-vim.api.nvim_set_hl(0, "PiNvimAnnotBorder", { link = "DiagnosticVirtualTextWarn" }) -- the top rule
+vim.api.nvim_set_hl(0, "PiNvimVirtualText", { link = "DiagnosticVirtualTextInfo" }) -- float text + ● markers
+vim.api.nvim_set_hl(0, "PiNvimAnnotBorder", { link = "DiagnosticVirtualTextInfo" }) -- float border/title
 ```
 
 ## Agent → Neovim: navigating with `nvim_goto`
@@ -161,7 +161,7 @@ the current window.
 Place annotations manually (same storage as agent annotations):
 
 ```lua
-require("pi-nvim").virtual_text(0, 42, "a variable", { id = "note1" })          -- block below line 42
+require("pi-nvim").virtual_text(0, 42, "a variable", { id = "note1" })          -- detail float when the cursor is on line 42
 require("pi-nvim").virtual_text(0, 42, "overlay", { col = 5 })                    -- inline overlay at col 5
 ```
 

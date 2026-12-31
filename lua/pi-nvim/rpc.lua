@@ -28,64 +28,6 @@ local waypoints = {}
 --- Current waypoint index (1-based); 0 = not positioned yet.
 local waypoint_idx = 0
 
---- The one currently-visible virt_lines block (cursor line only).
---- A single extmark per buffer keeps stacking order deterministic when a
---- line carries several annotations.
-local block = { buf = nil, mark = nil, line = nil }
-
-local BAR = "▏ " -- gutter prefix for wrapped description rows
-local LEFT_MARGIN = 2 -- gutter cells (BAR width)
-local RIGHT_MARGIN = 2 -- padding kept clear on the right
-
---- Wrap text into rows of at most `width` cells, never splitting UTF-8
---- sequences. Explicit newlines force a row break.
----@param text string
----@param width integer
----@return string[]
-local function wrap_text(text, width)
-  if width < 8 then
-    width = 8
-  end
-  local rows = {}
-  for _, raw in ipairs(vim.split(text, "\n", { plain = true })) do
-    local line = raw:gsub("\t", "    ")
-    if line == "" then
-      table.insert(rows, "")
-    end
-    while line ~= "" do
-      local cut = math.min(#line, width)
-      if cut < #line then
-        -- Back off to a cell boundary, then to a space boundary if one is
-        -- near the cut.
-        while cut > 1 and line:byte(cut + 1) >= 0x80 and line:byte(cut + 1) < 0xC0 do
-          cut = cut - 1
-        end
-        local space = line:find(" ", cut, true)
-        if space and space - cut <= 4 then
-          cut = space - 1
-        else
-          local prev = line:match(".*() ", cut)
-          if prev and cut - prev <= 4 then
-            cut = prev - 1
-          end
-        end
-        if cut < 1 then
-          cut = math.min(#line, width)
-        end
-      end
-      table.insert(rows, (line:sub(1, cut):gsub("%s+$", "")))
-      line = line:sub(cut + 1):gsub("^%s+", "")
-      if line == "" then
-        break
-      end
-    end
-  end
-  if #rows == 0 then
-    rows[1] = ""
-  end
-  return rows
-end
-
 --- Annotations on buf:line, oldest first.
 ---@param buf number
 ---@param line integer 1-based
@@ -135,50 +77,165 @@ local function redraw_eol_marks(buf, line)
   end
 end
 
---- Hide the currently visible virt_lines block.
-local function hide_block()
-  if block.mark and block.buf and vim.api.nvim_buf_is_valid(block.buf) then
-    pcall(vim.api.nvim_buf_del_extmark, block.buf, ns, block.mark)
+-- ---------------------------------------------------------------------------
+-- Cursor-following detail float (ai-summary style)
+-- ---------------------------------------------------------------------------
+
+--- The one currently-visible detail float:
+--- { win, buf, src_win, src_buf, line }
+local float
+
+local function close_float()
+  if not float then
+    return
   end
-  block.buf, block.mark, block.line = nil, nil, nil
+  if float.win and vim.api.nvim_win_is_valid(float.win) then
+    pcall(vim.api.nvim_win_close, float.win, true)
+  end
+  float = nil
 end
 
---- Show the annotations for the cursor's buffer/line as a full-window-width
---- virt_lines block below the line; hide it otherwise.
-local function render_block()
-  local ok, buf = pcall(vim.api.nvim_get_current_buf)
-  if not ok or not buf or not vim.api.nvim_buf_is_valid(buf) then
-    hide_block()
-    return
-  end
-  local win = vim.api.nvim_win_get_cursor(0)
-  local line = win[1]
+--- Markdown body for the annotations on buf:line.
+---@param buf number
+---@param line integer 1-based
+---@return string[]
+local function build_md(buf, line)
   local list = line_annotations(buf, line)
-  hide_block() -- always re-render: text, annotations or window width may have changed
-  if #list == 0 then
-    return
+  local name = vim.api.nvim_buf_get_name(buf)
+  local fname = name ~= "" and vim.fn.fnamemodify(name, ":t") or "[No name]"
+  local header = ("pi: %s  L%d"):format(fname, line)
+  if #list > 1 then
+    header = header .. ("  (%d annotations)"):format(#list)
   end
-  local width = math.max(vim.api.nvim_win_get_width(0) - LEFT_MARGIN - RIGHT_MARGIN, 8)
-  local rows = {}
-  -- Top rule so the block reads as a panel, not as more buffer text.
-  table.insert(rows, { { BAR, "PiNvimAnnotBorder" }, { string.rep("\u{2500}", width), "PiNvimAnnotBorder" } })
+  local md = { ("**%s**"):format(header) }
   for _, a in ipairs(list) do
-    local hl = a.hl or "PiNvimVirtualText"
-    for _, row in ipairs(wrap_text(a.text, width)) do
-      table.insert(rows, { { BAR, "PiNvimAnnotBar" }, { row, hl } })
+    table.insert(md, "")
+    for _, l in ipairs(vim.split(a.text, "\n", { plain = true })) do
+      table.insert(md, l)
     end
   end
-  local anchor_line = math.min(line - 1, math.max(vim.api.nvim_buf_line_count(buf) - 1, 0))
-  local id = next_mark_id
-  next_mark_id = next_mark_id + 1
-  local ok2 = pcall(vim.api.nvim_buf_set_extmark, buf, ns, anchor_line, 0, {
-    id = id,
-    virt_lines = rows,
-    virt_lines_above = false,
-    virt_lines_leftcol = true,
+  return md
+end
+
+local function set_float_md(buf, line)
+  vim.bo[float.buf].modifiable = true
+  vim.api.nvim_buf_set_lines(float.buf, 0, -1, false, build_md(buf, line))
+  vim.bo[float.buf].modifiable = false
+  pcall(vim.api.nvim_win_set_cursor, float.win, { 1, 0 })
+end
+
+--- Follow the cursor: swap content when the line changes, close when it
+--- leaves annotated lines or the source window/buffer goes away.
+local function update_float()
+  if not (float and float.win and vim.api.nvim_win_is_valid(float.win)) then
+    close_float()
+    return
+  end
+  if not vim.api.nvim_win_is_valid(float.src_win) or not vim.api.nvim_buf_is_valid(float.src_buf) then
+    close_float()
+    return
+  end
+  local buf = vim.api.nvim_win_get_buf(float.src_win)
+  if buf ~= float.src_buf then
+    close_float()
+    return
+  end
+  local line = vim.api.nvim_win_get_cursor(float.src_win)[1]
+  if line == float.line then
+    return
+  end
+  if #line_annotations(buf, line) == 0 then
+    close_float()
+    return
+  end
+  float.line = line
+  set_float_md(buf, line)
+end
+
+--- Re-render the visible float after annotations changed (set/clear); closes
+--- it when its line no longer has any.
+local function refresh_float()
+  if not (float and float.win and vim.api.nvim_win_is_valid(float.win)) then
+    return
+  end
+  if not vim.api.nvim_buf_is_valid(float.src_buf) then
+    close_float()
+    return
+  end
+  if #line_annotations(float.src_buf, float.line) == 0 then
+    close_float()
+    return
+  end
+  set_float_md(float.src_buf, float.line)
+end
+
+--- Open the detail float for the cursor's line; close when it has no
+--- annotations. One float at a time, follows the cursor.
+local function show_float()
+  close_float()
+  local buf = vim.api.nvim_get_current_buf()
+  local win = vim.api.nvim_get_current_win()
+  local line = vim.api.nvim_win_get_cursor(win)[1]
+  if #line_annotations(buf, line) == 0 then
+    return
+  end
+
+  local width = math.min(math.floor(vim.o.columns * 0.6), vim.o.columns - 4)
+  -- Snapshot pre-existing relative windows so we can find the new float
+  -- afterwards: with focusable=false the handles open_floating_preview
+  -- returns are unreliable.
+  local before = {}
+  for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    local ok, c = pcall(vim.api.nvim_win_get_config, w)
+    if ok and c.relative ~= "" then
+      before[w] = true
+    end
+  end
+
+  vim.lsp.util.open_floating_preview(build_md(buf, line), "markdown", {
+    title = " pi ",
+    border = "rounded",
+    wrap = true,
+    focusable = false,
+    -- open_floating_preview closes the preview on CursorMoved by default;
+    -- the float must survive cursor moves (it follows them itself).
+    close_events = {},
+    max_width = width,
+    max_height = math.floor(vim.o.lines * 0.6),
   })
-  if ok2 then
-    block.buf, block.mark, block.line = buf, id, line
+
+  local fwin, fbuf
+  for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    local ok, c = pcall(vim.api.nvim_win_get_config, w)
+    if ok and c.relative ~= "" and not before[w] then
+      fwin, fbuf = w, vim.api.nvim_win_get_buf(w)
+      break
+    end
+  end
+  if not fwin then
+    return
+  end
+
+  -- open_floating_preview shrinks to the longest line even with wrap; honor
+  -- the configured width so long annotations wrap predictably.
+  pcall(vim.api.nvim_win_set_width, fwin, width)
+  vim.wo[fwin].winhl =
+    "NormalFloat:PiNvimVirtualText,FloatBorder:PiNvimAnnotBorder,FloatTitle:PiNvimAnnotBorder"
+
+  float = { win = fwin, buf = fbuf, src_win = win, src_buf = buf, line = line }
+end
+
+--- Drive the float from a cursor event: follow while one is open, otherwise
+--- open it when the cursor lands on an annotated line.
+local function on_cursor_moved()
+  -- Drop stale state if the float window died externally, then re-evaluate.
+  if float and not (float.win and vim.api.nvim_win_is_valid(float.win)) then
+    close_float()
+  end
+  if float then
+    update_float()
+  else
+    show_float()
   end
 end
 
@@ -380,11 +437,14 @@ local function set_annotation(args, reply)
   if old_buf and old_line and (old_buf ~= buf or old_line ~= args.line) then
     redraw_eol_marks(old_buf, old_line) -- dots thin out on the line we left
   end
-  if block.mark and old_buf and old_line and block.buf == old_buf and block.line == old_line then
-    hide_block() -- the visible block's contents changed; redraw refreshes it
-  end
-  -- Show immediately if the cursor already sits on this line.
-  vim.schedule(render_block)
+  -- Show/update the detail float immediately if it should be visible.
+  vim.schedule(function()
+    if float then
+      refresh_float()
+    else
+      show_float()
+    end
+  end)
 
   reply({ ok = true, file = abs, count = buf_count(buf) })
 end
@@ -408,7 +468,7 @@ local function clear_annotations(args, reply)
   end
 
   if args.all then
-    hide_block()
+    close_float()
     for key, a in pairs(annotations) do
       delete_marks(a)
       annotations[key] = nil
@@ -424,7 +484,7 @@ local function clear_annotations(args, reply)
       if a.text then
         redraw_eol_marks(buf_, line_)
       end
-      vim.schedule(render_block)
+      vim.schedule(refresh_float)
     end
     reply({ ok = true, removed = removed, remaining = count_all() })
     return
@@ -439,7 +499,7 @@ end
 --- @return integer  number removed
 function M.clear_all_local()
   local removed = 0
-  hide_block()
+  close_float()
   for key, a in pairs(annotations) do
     if a.mark and vim.api.nvim_buf_is_valid(a.buf) then
       pcall(vim.api.nvim_buf_del_extmark, a.buf, ns, a.mark)
@@ -886,12 +946,12 @@ local function install_autocmds()
       M.push_state(false)
     end,
   })
-  -- Cursor-following annotation display: only the cursor line's annotations
-  -- render as virt_lines; re-wrap on scroll/resize.
-  vim.api.nvim_create_autocmd({ "CursorMoved", "CursorMovedI", "WinScrolled", "BufWinEnter" }, {
+  -- Cursor-following detail float: opens when the cursor lands on an
+  -- annotated line, follows the cursor, closes elsewhere.
+  vim.api.nvim_create_autocmd({ "CursorMoved", "CursorMovedI", "BufWinEnter" }, {
     group = group,
     callback = function()
-      vim.schedule(render_block)
+      vim.schedule(on_cursor_moved)
     end,
   })
 end

@@ -39,12 +39,10 @@ function M.setup(opts)
   end))
 
   -- Highlights for agent annotations (user overrides win via default=false).
-  -- Tinted-background amber (not Comment) so descriptions read as a panel,
-  -- never as more buffer text.
+  -- Tinted-background amber (not Comment) so the detail float and markers
+  -- read as a panel, never as more buffer text.
   vim.api.nvim_set_hl(0, "PiNvimVirtualText", { link = "DiagnosticVirtualTextWarn", default = true })
-  -- Gutter bar for the full-width description block below the cursor line.
-  vim.api.nvim_set_hl(0, "PiNvimAnnotBar", { link = "DiagnosticVirtualTextWarn", default = true })
-  -- Top rule of the block (the box edge).
+  -- Detail float border and title (also the EOL marker tint via the link above).
   vim.api.nvim_set_hl(0, "PiNvimAnnotBorder", { link = "DiagnosticVirtualTextWarn", default = true })
   -- Lualine spinner while the agent is working (user overrides win via default=false).
   vim.api.nvim_set_hl(0, "PiNvimSpinner", { link = "DiagnosticInfo", default = true })
