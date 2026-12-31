@@ -145,6 +145,16 @@ vim.api.nvim_set_hl(0, "PiNvimAnnotBar", { link = "DiagnosticVirtualTextInfo" })
 vim.api.nvim_set_hl(0, "PiNvimAnnotBorder", { link = "DiagnosticVirtualTextWarn" }) -- the top rule
 ```
 
+## Agent → Neovim: navigating with `nvim_goto`
+
+When Neovim is connected, the pi agent also gets an `nvim_goto` tool: it opens
+a file in your editor and moves the cursor to a line (or the first match of a
+pattern), so "where is the auth middleware?" lands you on the code. Window
+choice: if the file is already open in one window, that window is focused; if
+it is open in several windows, an unsplit window showing only that file is
+used (a new tab is opened if there is none); otherwise the file is edited in
+the current window.
+
 Place annotations manually (same storage as agent annotations):
 
 ```lua
@@ -190,6 +200,7 @@ the same `id`:
 ```json
 {"id": "<uuid>", "type": "request", "name": "set_annotation", "args": {"file": "...", "line": 2, "text": "...", "col": 5, "hl_group": "...", "id": "..."}}
 {"id": "<uuid>", "type": "request", "name": "clear_annotations", "args": {"all": true}}
+{"id": "<uuid>", "type": "request", "name": "goto", "args": {"file": "/proj/main.ts", "line": 2, "col": 5}}
 {"id": "<uuid>", "ok": true, "file": "/proj/main.ts", "count": 1}
 ```
 

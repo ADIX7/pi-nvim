@@ -467,6 +467,87 @@ function M.virtual_text(buf, line, text, opts)
   return result
 end
 
+--- Open `args.file` in a window and move the cursor to `args.line` (or the
+--- first match of `args.pattern`). Window choice: the window already showing
+--- the file if there is exactly one; if it is shown in several windows, a
+--- window that is the only one in its tabpage (no splits); otherwise a new
+--- tab. If the file is not displayed anywhere, edit it in the current window.
+local function goto_file(args, reply)
+  if type(args.file) ~= "string" or args.file == "" then
+    reply({ ok = false, error = "file is required" })
+    return
+  end
+  local abs = vim.fn.fnamemodify(args.file, ":p")
+  if vim.fn.filereadable(abs) == 0 then
+    reply({ ok = false, error = "file not found: " .. abs })
+    return
+  end
+
+  local buf = nil
+  for _, b in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_is_valid(b) and vim.api.nvim_buf_get_name(b) ~= "" then
+      if vim.fn.fnamemodify(vim.api.nvim_buf_get_name(b), ":p") == abs then
+        buf = b
+        break
+      end
+    end
+  end
+  local wins = {}
+  if buf then
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      if vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == buf then
+        table.insert(wins, win)
+      end
+    end
+  end
+
+  if #wins == 1 then
+    vim.api.nvim_set_current_win(wins[1])
+  elseif #wins > 1 then
+    local sole = nil
+    for _, win in ipairs(wins) do
+      local tab = vim.api.nvim_win_get_tabpage(win)
+      if tab and #vim.api.nvim_tabpage_list_wins(tab) == 1 then
+        sole = win
+        break
+      end
+    end
+    if sole then
+      vim.api.nvim_set_current_win(sole)
+    else
+      vim.cmd("tabnew " .. vim.fn.fnameescape(abs))
+    end
+  else
+    vim.cmd("edit " .. vim.fn.fnameescape(abs))
+  end
+
+  local line
+  if type(args.line) == "number" and args.line >= 1 then
+    line = math.min(args.line, vim.api.nvim_buf_line_count(0))
+  elseif type(args.pattern) == "string" and args.pattern ~= "" then
+    vim.api.nvim_win_set_cursor(0, { 1, 0 })
+    local found = vim.fn.search(args.pattern, "W")
+    if found == 0 then
+      reply({ ok = false, error = "pattern not found in " .. abs .. ": " .. args.pattern })
+      return
+    end
+    line = found
+  else
+    line = 1
+  end
+
+  local text = vim.api.nvim_buf_get_lines(0, line - 1, line, false)[1] or ""
+  local col
+  if type(args.col) == "number" and args.col >= 1 then
+    col = math.min(args.col, #text + 1)
+  else
+    col = (text:find("%S") or 1)
+  end
+  vim.api.nvim_win_set_cursor(0, { line, col - 1 })
+  vim.cmd("keepjumps normal! zz")
+  reply({ ok = true, file = abs, line = line })
+end
+
 -- ---------------------------------------------------------------------------
 -- Request dispatch
 -- ---------------------------------------------------------------------------
@@ -474,6 +555,7 @@ end
 local handlers = {
   set_annotation = set_annotation,
   clear_annotations = clear_annotations,
+  goto = goto_file,
 }
 
 local function dispatch(msg)

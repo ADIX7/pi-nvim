@@ -22,7 +22,7 @@ import * as crypto from "node:crypto";
  *   { "type": "annotations_cleared", "count": 3 }
  *
  * Server-initiated requests (pi -> attached nvim clients):
- *   { "id": "<uuid>", "type": "request", "name": "set_annotation" | "clear_annotations", "args": {...} }
+ *   { "id": "<uuid>", "type": "request", "name": "set_annotation" | "clear_annotations" | "goto", "args": {...} }
  *
  * Server-initiated pushes (pi -> attached nvim clients, no reply expected):
  *   { "type": "agent_status", "state": "working" | "idle" }
@@ -64,6 +64,7 @@ function getSocketPath(cwd: string): string {
 }
 
 const TOOL_NAME = "nvim_annotate";
+const TOOL_GOTO_NAME = "nvim_goto";
 const REQUEST_TIMEOUT_MS = 5000;
 
 type EditorState = { file?: string; cursor_line?: number; modified?: boolean };
@@ -88,6 +89,7 @@ const NVIM_PROMPT_SECTION = [
   "When you explain, describe, or review code that the user has open in Neovim, use the nvim_annotate tool to place a short virtual-text annotation on each line you describe, instead of (or in addition to) listing line numbers in your reply.",
   "Keep annotations short (one clause per line). Keep your chat reply as a brief narrative summary.",
   "Annotations persist across turns; only clear them with nvim_annotate action=clear_all when the user asks.",
+  "When the user asks where something is, or wants to open a file in the editor, use the nvim_goto tool to open it and place the cursor there (find the line with grep first, or pass a pattern).",
 ].join(" ");
 
 export default function (pi: ExtensionAPI) {
@@ -233,6 +235,81 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
+  pi.registerTool({
+    name: TOOL_GOTO_NAME,
+    label: "Neovim goto",
+    description:
+      "Open a file in the user's Neovim editor and move the cursor to a line (or the first match of a pattern). USE THIS when the user asks where something is, or asks to open/show a file in the editor. If the file is already open in one window, that window is focused; if it is open in several windows, an unsplit window showing only that file is used (or a new tab is opened).",
+    promptSnippet: "Open a file and move the cursor in the user's connected Neovim editor",
+    promptGuidelines: [
+      "Use nvim_goto when the user asks where something is defined or wants to see a file in the editor: find the line with grep first, or pass pattern to search inside the file.",
+    ],
+    defaultActive: false,
+    parameters: Type.Object({
+      file: Type.String({
+        description: "File to open (absolute, or relative to the session cwd).",
+      }),
+      line: Type.Optional(
+        Type.Number({
+          description:
+            "1-based line number to move the cursor to. Omit to search for pattern, or go to the top of the file.",
+        }),
+      ),
+      col: Type.Optional(
+        Type.Number({
+          description:
+            "1-based column to move the cursor to (default: first non-blank character of the line).",
+        }),
+      ),
+      pattern: Type.Optional(
+        Type.String({
+          description:
+            "Search pattern (vim regex). Used when line is omitted: the cursor goes to the first match. Ignored when line is given.",
+        }),
+      ),
+    }),
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      const result = (text: string, details: any = {}) => ({
+        content: [{ type: "text" as const, text }],
+        details,
+      });
+
+      if (clients.size === 0) {
+        return result(
+          "No Neovim editor is connected. Ask the user to open Neovim with the pi-nvim plugin (require('pi-nvim').setup()).",
+        );
+      }
+      if (!params.file) return result("nvim_goto requires a file.");
+      if (typeof params.line === "number" && params.line < 1) {
+        return result("line must be a positive 1-based number.");
+      }
+      if (typeof params.col === "number" && params.col < 1) {
+        return result("col must be a positive 1-based number.");
+      }
+      const file = path.resolve(ctx.cwd, params.file);
+      try {
+        const resp = await requestNvim(
+          "goto",
+          {
+            file,
+            line: params.line,
+            col: params.col,
+            pattern: params.pattern,
+          },
+          file,
+        );
+        if (resp.ok === false) return result(`Neovim error: ${resp.error}`);
+        const where = typeof resp.line === "number" ? `:${resp.line}` : "";
+        return result(`Opened ${resp.file || file}${where} in Neovim.`, {
+          file: resp.file || file,
+          line: resp.line,
+        });
+      } catch (e: any) {
+        return result(`nvim_goto failed: ${e.message}`);
+      }
+    },
+  });
+
   // --- Client routing ---------------------------------------------------------
 
   /** Choose the client best placed to handle a request for `file`. */
@@ -289,15 +366,16 @@ export default function (pi: ExtensionAPI) {
     pending.clear();
   }
 
-  /** Toggle the tool's active state based on whether any nvim client is attached. */
+  /** Toggle the nvim tools' active state based on whether any nvim client is attached. */
   function syncToolActivation() {
     try {
       const active = pi.getActiveTools();
-      const has = active.includes(TOOL_NAME);
-      if (clients.size > 0 && !has) {
-        pi.setActiveTools([...new Set([...active, TOOL_NAME])]);
-      } else if (clients.size === 0 && has) {
-        pi.setActiveTools(active.filter((n) => n !== TOOL_NAME));
+      const want = clients.size > 0;
+      const next = want
+        ? [...new Set([...active, TOOL_NAME, TOOL_GOTO_NAME])]
+        : active.filter((n) => n !== TOOL_NAME && n !== TOOL_GOTO_NAME);
+      if (next.length !== active.length || next.some((n, i) => n !== active[i])) {
+        pi.setActiveTools(next);
       }
     } catch {}
   }
