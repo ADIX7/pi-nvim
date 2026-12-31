@@ -21,6 +21,13 @@ local next_mark_id = 1
 --- Stable ordering key for annotations placed without an explicit id.
 local last_key = 0
 
+--- Waypoints: ordered list of locations pushed by the agent (nvim_waypoints).
+--- Each entry: { file, line, col, pattern, label }.
+---@type table[]
+local waypoints = {}
+--- Current waypoint index (1-based); 0 = not positioned yet.
+local waypoint_idx = 0
+
 --- The one currently-visible virt_lines block (cursor line only).
 --- A single extmark per buffer keeps stacking order deterministic when a
 --- line carries several annotations.
@@ -467,28 +474,33 @@ function M.virtual_text(buf, line, text, opts)
   return result
 end
 
---- Open `args.file` in a window and move the cursor to `args.line` (or the
---- first match of `args.pattern`). Window choice: the window already showing
---- the file if there is exactly one; if it is shown in several windows, a
---- window that is the only one in its tabpage (no splits); otherwise a new
---- tab. If the file is not displayed anywhere, edit it in the current window.
-local function goto_file(args, reply)
-  if type(args.file) ~= "string" or args.file == "" then
-    reply({ ok = false, error = "file is required" })
-    return
-  end
-  local abs = vim.fn.fnamemodify(args.file, ":p")
-  if vim.fn.filereadable(abs) == 0 then
-    reply({ ok = false, error = "file not found: " .. abs })
-    return
+--- Move to `args.file` at `args.line`/`args.col` (or the first match of
+--- `args.pattern`). `args.file` is optional: without it we stay in the current
+--- buffer/window. Window choice: the window already showing the file if there
+--- is exactly one; if it is shown in several windows, a window that is the
+--- only one in its tabpage (no splits); otherwise a new tab. If the file is
+--- not displayed anywhere, edit it in the current window.
+---@return boolean ok
+---@return string|nil err
+---@return string|nil file
+---@return integer|nil line
+local function goto_target(args)
+  local abs = nil
+  if type(args.file) == "string" and args.file ~= "" then
+    abs = vim.fn.fnamemodify(args.file, ":p")
+    if vim.fn.filereadable(abs) == 0 then
+      return false, "file not found: " .. abs, nil, nil
+    end
   end
 
   local buf = nil
-  for _, b in ipairs(vim.api.nvim_list_bufs()) do
-    if vim.api.nvim_buf_is_valid(b) and vim.api.nvim_buf_get_name(b) ~= "" then
-      if vim.fn.fnamemodify(vim.api.nvim_buf_get_name(b), ":p") == abs then
-        buf = b
-        break
+  if abs then
+    for _, b in ipairs(vim.api.nvim_list_bufs()) do
+      if vim.api.nvim_buf_is_valid(b) and vim.api.nvim_buf_get_name(b) ~= "" then
+        if vim.fn.fnamemodify(vim.api.nvim_buf_get_name(b), ":p") == abs then
+          buf = b
+          break
+        end
       end
     end
   end
@@ -501,24 +513,26 @@ local function goto_file(args, reply)
     end
   end
 
-  if #wins == 1 then
-    vim.api.nvim_set_current_win(wins[1])
-  elseif #wins > 1 then
-    local sole = nil
-    for _, win in ipairs(wins) do
-      local tab = vim.api.nvim_win_get_tabpage(win)
-      if tab and #vim.api.nvim_tabpage_list_wins(tab) == 1 then
-        sole = win
-        break
+  if abs then
+    if #wins == 1 then
+      vim.api.nvim_set_current_win(wins[1])
+    elseif #wins > 1 then
+      local sole = nil
+      for _, win in ipairs(wins) do
+        local tab = vim.api.nvim_win_get_tabpage(win)
+        if tab and #vim.api.nvim_tabpage_list_wins(tab) == 1 then
+          sole = win
+          break
+        end
       end
-    end
-    if sole then
-      vim.api.nvim_set_current_win(sole)
+      if sole then
+        vim.api.nvim_set_current_win(sole)
+      else
+        vim.cmd("tabnew " .. vim.fn.fnameescape(abs))
+      end
     else
-      vim.cmd("tabnew " .. vim.fn.fnameescape(abs))
+      vim.cmd("edit " .. vim.fn.fnameescape(abs))
     end
-  else
-    vim.cmd("edit " .. vim.fn.fnameescape(abs))
   end
 
   local line
@@ -528,8 +542,7 @@ local function goto_file(args, reply)
     vim.api.nvim_win_set_cursor(0, { 1, 0 })
     local found = vim.fn.search(args.pattern, "W")
     if found == 0 then
-      reply({ ok = false, error = "pattern not found in " .. abs .. ": " .. args.pattern })
-      return
+      return false, "pattern not found in " .. tostring(abs) .. ": " .. args.pattern, nil, nil
     end
     line = found
   else
@@ -545,7 +558,125 @@ local function goto_file(args, reply)
   end
   vim.api.nvim_win_set_cursor(0, { line, col - 1 })
   vim.cmd("keepjumps normal! zz")
-  reply({ ok = true, file = abs, line = line })
+  return true, nil, abs or vim.api.nvim_buf_get_name(0), line
+end
+
+local function goto_file(args, reply)
+  if type(args.file) ~= "string" or args.file == "" then
+    reply({ ok = false, error = "file is required" })
+    return
+  end
+  local ok, err, file, line = goto_target(args)
+  if not ok then
+    reply({ ok = false, error = err })
+    return
+  end
+  reply({ ok = true, file = file, line = line })
+end
+
+-- ---------------------------------------------------------------------------
+-- Waypoints: ordered list of locations pushed by the agent (nvim_waypoints)
+-- ---------------------------------------------------------------------------
+
+--- Jump to waypoint `idx` (1-based), notify, and tell pi where we landed.
+local function jump_waypoint(idx)
+  local entry = waypoints[idx]
+  if not entry then
+    return
+  end
+  local ok, err, file, line = goto_target(entry)
+  if not ok then
+    vim.notify(string.format("Waypoint %d/%d failed: %s", idx, #waypoints, err), vim.log.levels.WARN)
+    return
+  end
+  waypoint_idx = idx
+  local shown = (file and file ~= "") and file or "current buffer"
+  if line then
+    shown = shown .. ":" .. line
+  end
+  local label = entry.label and (" — " .. entry.label) or ""
+  vim.notify(string.format("Waypoint %d/%d: %s%s", idx, #waypoints, shown, label), vim.log.levels.INFO)
+  M.write({
+    type = "waypoint_state",
+    index = idx,
+    total = #waypoints,
+    file = file,
+    line = line,
+    label = entry.label,
+  })
+end
+
+--- Go to the next waypoint (clamped at the last one).
+function M.nav_next()
+  if #waypoints == 0 then
+    vim.notify("No waypoints: ask pi to push some (nvim_waypoints).", vim.log.levels.INFO)
+    return
+  end
+  if waypoint_idx >= #waypoints then
+    vim.notify("At last waypoint", vim.log.levels.INFO)
+    return
+  end
+  jump_waypoint(waypoint_idx + 1)
+end
+
+--- Go to the previous waypoint (clamped at the first one).
+function M.nav_prev()
+  if #waypoints == 0 then
+    vim.notify("No waypoints: ask pi to push some (nvim_waypoints).", vim.log.levels.INFO)
+    return
+  end
+  if waypoint_idx <= 1 then
+    vim.notify("At first waypoint", vim.log.levels.INFO)
+    return
+  end
+  jump_waypoint(waypoint_idx - 1)
+end
+
+--- Empty the waypoint list.
+--- @return integer number of waypoints removed
+function M.nav_clear()
+  local removed = #waypoints
+  waypoints = {}
+  waypoint_idx = 0
+  return removed
+end
+
+local function set_waypoints(args, reply)
+  local locs = args.locations
+  if type(locs) ~= "table" or #locs == 0 then
+    reply({ ok = false, error = "locations must be a non-empty array" })
+    return
+  end
+  local cleaned = {}
+  for i, loc in ipairs(locs) do
+    if type(loc) ~= "table" then
+      reply({ ok = false, error = "locations[" .. i .. "] must be an object" })
+      return
+    end
+    local has_line = type(loc.line) == "number" and loc.line >= 1
+    local has_pattern = type(loc.pattern) == "string" and loc.pattern ~= ""
+    if not (has_line or has_pattern) then
+      reply({ ok = false, error = "locations[" .. i .. "] needs line or pattern" })
+      return
+    end
+    cleaned[i] = {
+      file = loc.file,
+      line = loc.line,
+      col = loc.col,
+      pattern = loc.pattern,
+      label = loc.label,
+    }
+  end
+  waypoints = cleaned -- setting replaces the previous list; no auto-jump
+  waypoint_idx = 0
+  reply({ ok = true, count = #cleaned })
+end
+
+local function clear_waypoints(_args, reply)
+  local removed = #waypoints
+  waypoints = {}
+  waypoint_idx = 0
+  reply({ ok = true, removed = removed })
 end
 
 -- ---------------------------------------------------------------------------
@@ -556,6 +687,8 @@ local handlers = {
   set_annotation = set_annotation,
   clear_annotations = clear_annotations,
   goto = goto_file,
+  set_waypoints = set_waypoints,
+  clear_waypoints = clear_waypoints,
 }
 
 local function dispatch(msg)

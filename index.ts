@@ -20,9 +20,10 @@ import * as crypto from "node:crypto";
  *   { "type": "attach", "cwd": "...", "nvim_pid": 123, "file": "...", "cursor_line": 4 }
  *   { "type": "editor_state", "file": "...", "cursor_line": 4, "modified": false }
  *   { "type": "annotations_cleared", "count": 3 }
+ *   { "type": "waypoint_state", "index": 2, "total": 5, "file": "...", "line": 10, "label": "..." }
  *
  * Server-initiated requests (pi -> attached nvim clients):
- *   { "id": "<uuid>", "type": "request", "name": "set_annotation" | "clear_annotations" | "goto", "args": {...} }
+ *   { "id": "<uuid>", "type": "request", "name": "set_annotation" | "clear_annotations" | "goto" | "set_waypoints" | "clear_waypoints", "args": {...} }
  *
  * Server-initiated pushes (pi -> attached nvim clients, no reply expected):
  *   { "type": "agent_status", "state": "working" | "idle" }
@@ -65,6 +66,7 @@ function getSocketPath(cwd: string): string {
 
 const TOOL_NAME = "nvim_annotate";
 const TOOL_GOTO_NAME = "nvim_goto";
+const TOOL_WAYPOINTS_NAME = "nvim_waypoints";
 const REQUEST_TIMEOUT_MS = 5000;
 
 type EditorState = { file?: string; cursor_line?: number; modified?: boolean };
@@ -90,6 +92,7 @@ const NVIM_PROMPT_SECTION = [
   "Keep annotations short (one clause per line). Keep your chat reply as a brief narrative summary.",
   "Annotations persist across turns; only clear them with nvim_annotate action=clear_all when the user asks.",
   "When the user asks where something is, or wants to open a file in the editor, use the nvim_goto tool to open it and place the cursor there (find the line with grep first, or pass a pattern).",
+  "When the user must visit several places in sequence — e.g. walking a call stack, or a definition together with its callers — push the whole ordered list in one nvim_waypoints call (label each entry); the user then steps through it with :PiWaypointNext / :PiWaypointPrev, and you are told where they are at the start of your next turn.",
 ].join(" ");
 
 export default function (pi: ExtensionAPI) {
@@ -105,6 +108,16 @@ export default function (pi: ExtensionAPI) {
   let pendingClearReminder: string | null = null;
   // Focused file last injected as an editor context message (avoid spam).
   let lastInjectedFile: string | null = null;
+  // Latest waypoint position pushed by nvim, and the last one injected into a
+  // turn (dedupe: one reminder per position change, never mid-run).
+  let lastWaypoint: {
+    index: number;
+    total: number;
+    file?: string;
+    line?: number;
+    label?: string;
+  } | null = null;
+  let lastInjectedWaypoint: string | null = null;
   let sessionCwd: string | null = null;
   // Whether the agent loop is currently running (drives the nvim lualine spinner).
   let agentRunning = false;
@@ -310,6 +323,118 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
+  pi.registerTool({
+    name: TOOL_WAYPOINTS_NAME,
+    label: "Neovim waypoints",
+    description:
+      "Push an ordered list of editor locations (waypoints) to the user's Neovim so they can step through them with :PiWaypointNext / :PiWaypointPrev. USE THIS when the user must visit several places in sequence — e.g. walking a call stack, or reviewing a definition together with its callers — instead of firing off many nvim_goto calls. Setting a list replaces the previous one and does not move the cursor; the user navigates at their own pace.",
+    promptSnippet: "Push an ordered list of places for the user to step through in Neovim",
+    promptGuidelines: [
+      "When the user must visit several places in order (call stack, definition + callers, related files), push the whole list in ONE nvim_waypoints call with a short label per entry, rather than many nvim_goto calls.",
+      "nvim_waypoints action clear when the list is no longer relevant, or when the user says they are done navigating.",
+    ],
+    defaultActive: false,
+    parameters: Type.Object({
+      action: Type.Optional(
+        Type.String({
+          description: 'What to do: "set" (default, replaces the list) or "clear".',
+          enum: ["set", "clear"],
+        }),
+      ),
+      locations: Type.Optional(
+        Type.Array(
+          Type.Object({
+            file: Type.Optional(
+              Type.String({
+                description:
+                  "File (absolute, or relative to the session cwd). Omit to navigate within Neovim's current buffer.",
+              }),
+            ),
+            line: Type.Optional(
+              Type.Number({
+                description: "1-based line number. Either line or pattern is required.",
+              }),
+            ),
+            col: Type.Optional(
+              Type.Number({ description: "1-based column to place the cursor at." }),
+            ),
+            pattern: Type.Optional(
+              Type.String({
+                description: "Search pattern (vim regex), used when line is omitted.",
+              }),
+            ),
+            label: Type.Optional(
+              Type.String({
+                description:
+                  "Short label shown to the user while navigating (e.g. 'handleEvent (caller)').",
+              }),
+            ),
+          }),
+          { description: "Ordered waypoints; the first entry is the first place to visit." },
+        ),
+      ),
+    }),
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      const result = (text: string, details: any = {}) => ({
+        content: [{ type: "text" as const, text }],
+        details,
+      });
+
+      if (clients.size === 0) {
+        return result(
+          "No Neovim editor is connected. Ask the user to open Neovim with the pi-nvim plugin (require('pi-nvim').setup()).",
+        );
+      }
+
+      const action = params.action ?? "set";
+      try {
+        if (action === "clear") {
+          const resp = await requestNvim("clear_waypoints", {});
+          if (resp.ok === false) return result(`Neovim error: ${resp.error}`);
+          lastWaypoint = null;
+          lastInjectedWaypoint = null;
+          return result(`Cleared ${resp.removed ?? 0} waypoints from Neovim.`, {
+            action,
+            removed: resp.removed ?? 0,
+          });
+        }
+
+        // action === "set"
+        const locs = params.locations;
+        if (!Array.isArray(locs) || locs.length === 0) {
+          return result('action "set" requires a non-empty locations array.');
+        }
+        const resolved = locs.map((loc: any, i: number) => {
+          if (!loc || typeof loc !== "object") {
+            throw new Error(`locations[${i}] must be an object`);
+          }
+          const hasLine = typeof loc.line === "number" && loc.line >= 1;
+          const hasPattern = typeof loc.pattern === "string" && loc.pattern !== "";
+          if (!hasLine && !hasPattern) {
+            throw new Error(`locations[${i}] needs a line or a pattern`);
+          }
+          return {
+            file: loc.file ? path.resolve(ctx.cwd, loc.file) : undefined,
+            line: loc.line,
+            col: loc.col,
+            pattern: loc.pattern,
+            label: loc.label,
+          };
+        });
+        const resp = await requestNvim("set_waypoints", { locations: resolved }, resolved[0].file);
+        if (resp.ok === false) return result(`Neovim error: ${resp.error}`);
+        lastWaypoint = null;
+        lastInjectedWaypoint = null;
+        return result(
+          `Pushed ${resp.count ?? resolved.length} waypoints to Neovim. The user steps through them with :PiWaypointNext / :PiWaypointPrev (clear with :PiWaypointClear or action "clear"). Tell them the commands when you push a list.`,
+          { action, count: resp.count ?? resolved.length },
+        );
+      } catch (e: any) {
+        return result(`nvim_waypoints failed: ${e.message}`);
+      }
+    },
+  });
+
   // --- Client routing ---------------------------------------------------------
 
   /** Choose the client best placed to handle a request for `file`. */
@@ -371,9 +496,10 @@ export default function (pi: ExtensionAPI) {
     try {
       const active = pi.getActiveTools();
       const want = clients.size > 0;
+      const tools = [TOOL_NAME, TOOL_GOTO_NAME, TOOL_WAYPOINTS_NAME];
       const next = want
-        ? [...new Set([...active, TOOL_NAME, TOOL_GOTO_NAME])]
-        : active.filter((n) => n !== TOOL_NAME && n !== TOOL_GOTO_NAME);
+        ? [...new Set([...active, ...tools])]
+        : active.filter((n) => !tools.includes(n));
       if (next.length !== active.length || next.some((n, i) => n !== active[i])) {
         pi.setActiveTools(next);
       }
@@ -510,6 +636,20 @@ export default function (pi: ExtensionAPI) {
       return;
     }
 
+    if (msg.type === "waypoint_state") {
+      if (typeof msg.index === "number" && typeof msg.total === "number") {
+        lastWaypoint = {
+          index: msg.index,
+          total: msg.total,
+          file: typeof msg.file === "string" ? msg.file : undefined,
+          line: typeof msg.line === "number" ? msg.line : undefined,
+          label: typeof msg.label === "string" ? msg.label : undefined,
+        };
+      }
+      respond(conn, { ok: true });
+      return;
+    }
+
     if (msg.type === "prompt" && typeof msg.message === "string") {
       // Exit kitty's scrollback viewer by switching to private screen mode
       // and back. This snaps to the bottom without clearing scrollback history.
@@ -568,6 +708,24 @@ export default function (pi: ExtensionAPI) {
       }
     } else {
       lastInjectedFile = null;
+      lastWaypoint = null;
+      lastInjectedWaypoint = null;
+    }
+
+    // Where the user is in the agent's waypoint list (once per position
+    // change, at turn start — never mid-run).
+    if (connected && lastWaypoint) {
+      const key = `${lastWaypoint.index}/${lastWaypoint.total}`;
+      if (key !== lastInjectedWaypoint) {
+        lastInjectedWaypoint = key;
+        const where = lastWaypoint.file
+          ? ` (${lastWaypoint.file}${typeof lastWaypoint.line === "number" ? `:${lastWaypoint.line}` : ""})`
+          : "";
+        const label = lastWaypoint.label ? ` — ${lastWaypoint.label}` : "";
+        parts.push(
+          `[waypoints] The user is navigating a list of ${lastWaypoint.total} waypoints and is currently at ${lastWaypoint.index}/${lastWaypoint.total}${label}${where}.`,
+        );
+      }
     }
 
     if (pendingClearReminder) {

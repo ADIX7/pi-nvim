@@ -93,6 +93,19 @@ function M.setup(opts)
     vim.keymap.set("v", "<leader>p", ":Pi<CR>", { silent = true, desc = "Send selection to pi" })
   end
 
+  vim.api.nvim_create_user_command("PiWaypointNext", function()
+    M.nav_next()
+  end, { desc = "Jump to the next waypoint pushed by pi" })
+
+  vim.api.nvim_create_user_command("PiWaypointPrev", function()
+    M.nav_prev()
+  end, { desc = "Jump to the previous waypoint pushed by pi" })
+
+  vim.api.nvim_create_user_command("PiWaypointClear", function()
+    local removed = M.nav_clear()
+    vim.notify(string.format("Cleared %d waypoint%s", removed, removed == 1 and "" or "s"), vim.log.levels.INFO)
+  end, { desc = "Clear the waypoint list pushed by pi" })
+
   vim.api.nvim_create_user_command("PiPing", function()
     M.ping()
   end, { desc = "Ping the pi session" })
@@ -426,6 +439,22 @@ end
 --- @param opts table|nil   { col = number, hl_group = string, id = string }
 function M.virtual_text(buf, line, text, opts)
   return require("pi-nvim.rpc").virtual_text(buf, line, text, opts)
+end
+
+--- Jump to the next waypoint in the agent's navigation list.
+function M.nav_next()
+  return require("pi-nvim.rpc").nav_next()
+end
+
+--- Jump to the previous waypoint in the agent's navigation list.
+function M.nav_prev()
+  return require("pi-nvim.rpc").nav_prev()
+end
+
+--- Empty the waypoint list.
+--- @return integer number of waypoints removed
+function M.nav_clear()
+  return require("pi-nvim.rpc").nav_clear()
 end
 
 return M

@@ -72,6 +72,9 @@ Start pi in one terminal. Start Neovim in another. The pi extension automaticall
 | `:PiPing` | Check if pi is reachable |
 | `:PiSessions` | List/switch between running pi sessions |
 | `:PiClearVirtualText` | Remove all agent annotations and notify pi |
+| `:PiWaypointNext` | Jump to the next waypoint pushed by the agent |
+| `:PiWaypointPrev` | Jump to the previous waypoint pushed by the agent |
+| `:PiWaypointClear` | Clear the waypoint list |
 
 ### Default keybindings
 
@@ -162,6 +165,38 @@ require("pi-nvim").virtual_text(0, 42, "a variable", { id = "note1" })          
 require("pi-nvim").virtual_text(0, 42, "overlay", { col = 5 })                    -- inline overlay at col 5
 ```
 
+## Agent → Neovim: stepping through places with `nvim_waypoints`
+
+When you have to visit several places in sequence — walking a call stack, or
+reviewing a definition together with its callers — the agent can push them as
+an ordered list of **waypoints** (`nvim_waypoints`, one call for the whole
+list, each entry labelled) instead of firing off many `nvim_goto` calls.
+
+Stepping through the list:
+
+| Command | Description |
+|---|---|
+| `:PiWaypointNext` | Jump to the next waypoint |
+| `:PiWaypointPrev` | Jump to the previous waypoint |
+| `:PiWaypointClear` | Empty the waypoint list |
+
+Each jump notifies you where you are (`Waypoint 2/5: src/rpc.lua:120 — caller`)
+and reuses the same window choice as `nvim_goto`. Setting a list replaces the
+previous one and does **not** move the cursor; the first `:PiWaypointNext`
+takes you to the first entry, and stepping stops (clamps) at both ends.
+
+Also available as Lua functions:
+
+```lua
+require("pi-nvim").nav_next()  -- next waypoint
+require("pi-nvim").nav_prev()  -- previous waypoint
+require("pi-nvim").nav_clear() -- empty the list
+```
+
+At the start of its next turn the agent is told where you are in the list
+(`[waypoints] ... at 3/7`), so it can pick up the conversation from there —
+but it is never interrupted mid-run.
+
 ## Protocol
 
 The socket accepts newline-delimited JSON:
@@ -192,6 +227,7 @@ registers itself:
 {"type": "attach", "cwd": "/proj", "nvim_pid": 1234, "file": "/proj/main.ts", "cursor_line": 10}
 {"type": "editor_state", "file": "/proj/main.ts", "cursor_line": 12, "modified": false}
 {"type": "annotations_cleared", "count": 3}
+{"type": "waypoint_state", "index": 2, "total": 5, "file": "/proj/main.ts", "line": 10, "label": "caller"}
 ```
 
 On attached connections pi can then send requests, which Neovim replies to with
@@ -201,6 +237,8 @@ the same `id`:
 {"id": "<uuid>", "type": "request", "name": "set_annotation", "args": {"file": "...", "line": 2, "text": "...", "col": 5, "hl_group": "...", "id": "..."}}
 {"id": "<uuid>", "type": "request", "name": "clear_annotations", "args": {"all": true}}
 {"id": "<uuid>", "type": "request", "name": "goto", "args": {"file": "/proj/main.ts", "line": 2, "col": 5}}
+{"id": "<uuid>", "type": "request", "name": "set_waypoints", "args": {"locations": [{"file": "/proj/main.ts", "line": 3, "label": "caller"}]}}
+{"id": "<uuid>", "type": "request", "name": "clear_waypoints", "args": {}}
 {"id": "<uuid>", "ok": true, "file": "/proj/main.ts", "count": 1}
 ```
 
